@@ -317,7 +317,7 @@ class LocalWorkflowTests(unittest.TestCase):
             [sys.executable, str(zip_path), "--version"], text=True, capture_output=True
         )
         self.assertEqual(proc.returncode, 0, proc.stderr)
-        self.assertIn("0.1.2", proc.stdout)
+        self.assertIn("0.2.0", proc.stdout)
 
     def test_nonempty_root_rejected(self):
         existing = Path(self.tmp.name) / "nonempty"

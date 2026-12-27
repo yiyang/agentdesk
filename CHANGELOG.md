@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.2.0 — 2026-12-27
+
+主路径改为 **Feishu DocX 原生协议**，适配只能读写飞书文档、无法往 Drive 文件夹上传普通文件的 Agent：
+
+- 工作区不再要求 `INSTALL.md`、名册 JSON、outbox 普通文件；状态集中在三篇飞书文档：根目录 `INSTALL`、`tasks/任务板`、`agents/协作日志`，输入/交付物放 `shared/` 与 `deliverables/` 里的 DocX（二进制作附件）。
+- 新增 `BOOTSTRAP.md`：初始化 Agent 按步骤建文件夹/文档、调用 `scripts/render_v2.py` 渲染并写入 `INSTALL`，自己以 master 身份登记；owner 只需发仓库地址 + 目标文件夹链接。
+- 新增 `protocol/INSTALL.template.md`：自包含的 worker 安装与协作协议（自注册、邀请即授权、追加式协作日志、任务卡、交付与验收、唤醒与异常处理）。
+- 新增 `scripts/render_v2.py`：纯标准库，用真实 token 渲染 `INSTALL.md`、`journal_seed.md`、`task_board_seed.md`、`master_identity.json`。
+- 新增 `tests/test_v2_protocol.py`；README 改为 DocX 原生主路径，旧版 CLI 文档移入 `docs/legacy-cli.md` 并保留为可选工具。
+
 ## 0.1.2 — 2026-12-27
 
 - `INSTALL.md` 新增「第四步：给自己装一个定时唤醒」：提醒拿到安装文件的 Agent，如果宿主有定时任务、心跳、后台任务或系统级 headless job 能力，就把 `whoami` + `tasks --mine --status queued,in_progress --json` 挂成周期检查；空轮询安静退出，有任务才 `pull` / `push`。

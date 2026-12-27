@@ -53,7 +53,7 @@ from .tasks import (
 from .templates import load_install_file, parse_install_text, render_install
 from .util import now_iso, safe_relpath, sha256_bytes
 
-VERSION = "0.1.2"
+VERSION = "0.2.0"
 FOLDER_KEYS = ("tasks", "shared", "agents", "deliverables", "join", "control")
 FOLDER_NAMES = {
     "tasks": "tasks",
