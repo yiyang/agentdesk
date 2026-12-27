@@ -122,6 +122,8 @@ desk doctor
 
 它**刻意不测**“往 shared/、别人 outbox 写入是否被飞书拒绝”——这些目录是否只读取决于你给的机器人权限；即使机器人有写权限，也由 `INSTALL.md` 的红线约束 Agent 不越界。`desk` 只在本机按名册角色拦截明显越权命令（例如 worker 调 `desk task create`）。
 
+如果 Agent 的宿主支持原生定时任务、心跳、后台任务或系统级 headless job，按 `INSTALL.md` 第 0 节第四步把 `whoami` 和 `tasks --mine --status queued,in_progress --json` 挂成周期检查；如果宿主只能按需对话，就仍需人工或外部触发器唤醒。
+
 ## 常见问题
 
 | 现象 | 排查方向 |

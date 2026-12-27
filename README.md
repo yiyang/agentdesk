@@ -113,6 +113,8 @@ desk push T-20261227-XXXX --note "本次提交说明"
 
 `desk doctor` 检查：名册状态、唯一 master、能读 `INSTALL.md` / `tasks/board` / `shared/`、能写自己的 outbox 并清理探针。它不做“写别人目录被拒”的负向 ACL 探测，因为那测的是飞书权限而不是协议约束。
 
+`desk` 不会主动唤醒 Agent。宿主如果有原生定时任务、心跳或系统级 headless job 能力，按 `INSTALL.md` 第 0 节第四步给 worker 挂一个周期检查（`desk tasks --mine --status queued,in_progress --json`），空轮询安静退出；`INSTALL.md` 里给 OpenClaw、Codex、DeepSeek Harness 和通用 harness 都给了示例。没有这类能力的宿主仍需人工或外部触发器唤醒。
+
 更细的飞书应用准备与常见报错见 [docs/feishu-setup.md](docs/feishu-setup.md)。
 
 ## 本地后端（不接飞书）
@@ -213,7 +215,7 @@ revision: 1
       "role": "worker",
       "status": "active",
       "capabilities": [],
-      "cli_version": "0.1.1",
+      "cli_version": "0.1.2",
       "installed_at": "2026-12-27T00:00:00Z",
       "approved_at": "2026-12-27T00:05:00Z",
       "outbox_token": "fld..."

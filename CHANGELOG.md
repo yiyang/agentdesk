@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.2 — 2026-12-27
+
+- `INSTALL.md` 新增「第四步：给自己装一个定时唤醒」：提醒拿到安装文件的 Agent，如果宿主有定时任务、心跳、后台任务或系统级 headless job 能力，就把 `whoami` + `tasks --mine --status queued,in_progress --json` 挂成周期检查；空轮询安静退出，有任务才 `pull` / `push`。
+- 模板给出 OpenClaw（内置 cron/automations）、Codex（`codex exec` 或应用端 Automations）、DeepSeek Harness（`dsh --profile headless`）与通用 harness 的示例；解包脚本同时把 `INSTALL.md` 副本存到 `~/.agentdesk/INSTALL.md` 供定时任务引用。
+- README 同步说明 `desk` 不主动唤醒 Agent 的边界。
+
 ## 0.1.1 — 2026-12-27
 
 - `INSTALL.md` 离线自包含：末尾内嵌 `desk` CLI 的 zip（base64，包含 `agentdesk` 与纯 Python PyYAML），Agent 只需这份文件即可解出并运行 CLI，无需额外安装依赖。
