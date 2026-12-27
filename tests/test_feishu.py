@@ -82,6 +82,9 @@ class FakeFeishuClient:
         doc = self.docs[document_id]
         return [doc["root"]] + [doc["blocks"][bid] for bid in doc["root"]["children"]]
 
+    def get_bot_info(self):
+        return {"open_id": "ou_init_bot", "app_name": "初始化机器人"}
+
 
 def build_workspace(fake):
     root = "root"
@@ -204,6 +207,46 @@ class FeishuInitTests(unittest.TestCase):
         self.assertIn("飞书测试", board)
         self.assertIn("任务板", board)
 
+    def test_init_workspace_auto_registers_init_bot_as_master(self):
+        import tempfile
+        from agentdesk.config import load_config, load_identity
+        from agentdesk.workspace import init_workspace
+
+        fake = FakeFeishuClient()
+        fake.folders["root"] = []
+
+        class FakeClass:
+            @classmethod
+            def from_init_env(cls):
+                return fake
+
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.dict(os.environ, {"AGENTDESK_HOME": tmp}, clear=False):
+                with mock.patch("agentdesk.workspace.FeishuClient", FakeClass):
+                    result = init_workspace(
+                        "feishu", "飞书自动主控", "一句话", root_folder_token="root"
+                    )
+                workspace = result["workspace"]
+                master = result["master"]
+                self.assertIsNotNone(master)
+                self.assertEqual(master["role"], "master")
+                self.assertEqual(master["feishu_open_id"], "ou_init_bot")
+                self.assertEqual(master["name"], "初始化机器人")
+                admin = FeishuBackend(workspace, fake, agent=None)
+                registry = json.loads(admin.read_text("_control/agents.json"))
+                self.assertEqual(registry["master_guid"], master["guid"])
+                self.assertEqual(registry["agents"][master["guid"]]["status"], "active")
+                outbox_token = registry["agents"][master["guid"]]["outbox_token"]
+                self.assertTrue(outbox_token)
+                folders = fake.folders[workspace["folders"]["agents"]]
+                self.assertTrue(any(item["name"] == master["guid"] for item in folders))
+                identity = load_identity()
+                self.assertEqual(identity["guid"], master["guid"])
+                self.assertEqual(identity["feishu_open_id"], "ou_init_bot")
+                config = load_config()
+                self.assertEqual(config["workspace"]["workspace_id"], workspace["workspace_id"])
+                self.assertTrue(config["initialized_as_master"])
+
 
 class FeishuEnvTests(unittest.TestCase):
     def test_init_bot_env_separate_from_agent_env(self):
@@ -232,6 +275,12 @@ class FeishuEnvTests(unittest.TestCase):
             self.assertEqual((init_client.app_id, init_client.app_secret), ("init-app", "init-secret"))
             agent2 = FeishuClient.from_env()
             self.assertEqual(agent2.app_id, "agent-app")
+
+            # An initializer that only has AGENTDESK_INIT_* can act as its own master.
+            os.environ.pop("FEISHU_APP_ID", None)
+            os.environ.pop("FEISHU_APP_SECRET", None)
+            via_init = FeishuClient.from_env()
+            self.assertEqual((via_init.app_id, via_init.app_secret), ("init-app", "init-secret"))
         finally:
             for key, value in old.items():
                 if value is None:
@@ -293,6 +342,103 @@ class FeishuRawDownloadTests(unittest.TestCase):
         client = FeishuClient("a", "b", session=session)
         with self.assertRaises(PermissionDenied):
             client.download_file("file-token")
+
+
+class UrllibTransportTests(unittest.TestCase):
+    """Exercise the stdlib-only HTTP transport against a loopback server."""
+
+    @classmethod
+    def setUpClass(cls):
+        import http.server
+        import threading
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_POST(self):
+                length = int(self.headers.get("Content-Length", "0"))
+                body = self.rfile.read(length)
+                if self.path == "/json":
+                    payload = json.dumps(
+                        {"ok": True, "echo": json.loads(body.decode("utf-8"))},
+                        ensure_ascii=False,
+                    ).encode("utf-8")
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json; charset=utf-8")
+                    self.end_headers()
+                    self.wfile.write(payload)
+                elif self.path == "/multipart":
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/octet-stream")
+                    self.end_headers()
+                    self.wfile.write(body)
+                else:
+                    self.send_response(404)
+                    self.end_headers()
+
+            def do_GET(self):
+                if self.path == "/raw":
+                    payload = '{"hello": "中文"}'.encode("utf-8")
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(payload)))
+                    self.end_headers()
+                    self.wfile.write(payload)
+                elif self.path == "/forbidden":
+                    payload = b'{"code": 1770032, "msg": "forbidden"}'
+                    self.send_response(403)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(payload)))
+                    self.end_headers()
+                    self.wfile.write(payload)
+                else:
+                    self.send_response(404)
+                    self.end_headers()
+
+        cls.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        cls.thread = threading.Thread(target=cls.server.serve_forever, daemon=True)
+        cls.thread.start()
+        host, port = cls.server.server_address[:2]
+        cls.base = f"http://{host}:{port}"
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.server.shutdown()
+        cls.server.server_close()
+        cls.thread.join(timeout=2)
+
+    def test_json_multipart_and_raw(self):
+        from agentdesk.backends.feishu import _UrllibSession
+
+        session = _UrllibSession()
+        resp = session.post(self.base + "/json", json={"a": 1, "b": "中文"})
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(resp.json(), {"ok": True, "echo": {"a": 1, "b": "中文"}})
+
+        resp = session.request(
+            "POST",
+            self.base + "/multipart",
+            data={"parent_type": "explorer"},
+            files={"file": ("测试.txt", "hello 内容".encode("utf-8"), "text/plain")},
+        )
+        self.assertEqual(resp.status_code, 200)
+        body = resp.content
+        self.assertIn(b'name="parent_type"', body)
+        self.assertIn(b"explorer", body)
+        self.assertIn('filename="测试.txt"'.encode("utf-8"), body)
+        self.assertIn("hello 内容".encode("utf-8"), body)
+
+        raw = session.request("GET", self.base + "/raw")
+        self.assertEqual(raw.status_code, 200)
+        self.assertEqual(raw.json(), {"hello": "中文"})
+
+    def test_http_error_becomes_permission_error(self):
+        client = FeishuClient("a", "b", base_url=self.base, session=None)
+        client._token = "t-test"
+        client._token_expires_at = 9999999999
+        with self.assertRaises(PermissionDenied):
+            client.request_raw("GET", "/forbidden")
 
 
 if __name__ == "__main__":

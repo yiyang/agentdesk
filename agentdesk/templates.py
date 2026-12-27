@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 from importlib import resources
 from pathlib import Path
 from typing import Any
@@ -43,6 +44,24 @@ def workspace_frontmatter(workspace: dict[str, Any]) -> dict[str, Any]:
     return meta
 
 
+def cli_bundle_bytes() -> bytes:
+    """Bytes of the embedded desk CLI zipapp (stdlib HTTP + pure-Python PyYAML)."""
+
+    return resources.files("agentdesk").joinpath("desk_bundle.zip").read_bytes()
+
+
+def cli_bundle_section() -> str:
+    encoded = base64.b64encode(cli_bundle_bytes()).decode("ascii")
+    lines = "\n".join(encoded[i : i + 100] for i in range(0, len(encoded), 100))
+    return (
+        "<!-- AGENTDESK_CLI_BASE64_BEGIN -->\n"
+        "```base64\n"
+        f"{lines}\n"
+        "```\n"
+        "<!-- AGENTDESK_CLI_BASE64_END -->"
+    )
+
+
 def render_install(workspace: dict[str, Any]) -> str:
     template = _read_template()
     meta = workspace_frontmatter(workspace)
@@ -52,6 +71,7 @@ def render_install(workspace: dict[str, Any]) -> str:
     body = body.replace("{{SUMMARY}}", meta["summary"])
     body = body.replace("{{WORKSPACE_ID}}", workspace["workspace_id"])
     body = body.replace("{{BACKEND}}", workspace["backend"])
+    body = body.replace("{{CLI_BUNDLE}}", cli_bundle_section())
     return body
 
 

@@ -53,7 +53,7 @@ from .tasks import (
 from .templates import load_install_file, parse_install_text, render_install
 from .util import now_iso, safe_relpath, sha256_bytes
 
-VERSION = "0.1.0"
+VERSION = "0.1.1"
 FOLDER_KEYS = ("tasks", "shared", "agents", "deliverables", "join", "control")
 FOLDER_NAMES = {
     "tasks": "tasks",
@@ -210,6 +210,149 @@ def create_feishu_workspace(
     return workspace, install_token
 
 
+def register_initial_master(
+    workspace: dict[str, Any],
+    name: str | None = None,
+    open_id: str | None = None,
+    client: FeishuClient | None = None,
+) -> dict[str, Any]:
+    """Register the agent that ran ``desk init`` as the initial active master.
+
+    This is the default simplification: no separate enrollment/approval round for the
+    initializer. It creates the master's outbox, writes it into ``_control/agents.json``
+    and saves the local identity/workspace config so the same agent can immediately run
+    ``desk whoami`` / ``desk doctor`` / ``desk task create``.
+
+    Use ``--no-auto-master`` if the initialization bot is meant to stay separate from
+    all collaborating agents.
+    """
+
+    if workspace["backend"] == "local":
+        backend = LocalBackend(workspace, agent=None)
+        principal = (
+            open_id
+            or os.environ.get("AGENTDESK_LOCAL_OPEN_ID", "").strip()
+            or f"local:{getpass.getuser()}"
+        )
+        default_name = None
+    else:
+        init_client = client or FeishuClient.from_init_env()
+        backend = FeishuBackend(workspace, init_client, agent=None)
+        bot = init_client.get_bot_info()
+        principal = str(bot.get("open_id") or "").strip()
+        if not principal:
+            principal = f"app:{init_client.app_id}"
+        default_name = str(bot.get("app_name") or "").strip() or None
+
+    identity = load_identity()
+    if identity:
+        existing_principal = str(identity.get("feishu_open_id", ""))
+        if existing_principal and existing_principal != principal:
+            raise Conflict(
+                "当前 AGENTDESK_HOME 的 identity.json 已绑定另一个飞书身份 "
+                f"({existing_principal})，不能把本次初始化自动登记为 master。"
+                "请换一个空 AGENTDESK_HOME 运行 desk init，或加 --no-auto-master。"
+            )
+        guid = identity["guid"]
+        if not name:
+            name = identity.get("name") or ""
+    else:
+        existing_ids = set(read_registry(backend).get("agents", {}).keys())
+        guid = generate_guid(existing_ids)
+
+    if not name:
+        name = default_name or f"master-{guid}"
+    name = name.strip()
+    if identity:
+        identity["name"] = name
+        identity["feishu_open_id"] = principal
+        save_identity(identity)
+    else:
+        identity = new_identity(guid, principal, name)
+        save_identity(identity)
+
+    outbox_token = None
+    if workspace["backend"] == "local":
+        (Path(workspace["root"]) / "agents" / guid / "outbox").mkdir(parents=True, exist_ok=True)
+    else:
+        outbox_token = backend.ensure_folder_path("agents", [guid, "outbox"])
+
+    registry = read_registry(backend)
+    existing_master = registry.get("master_guid")
+    if existing_master and existing_master != guid:
+        current = registry["agents"].get(existing_master, {})
+        if current.get("status") == "active":
+            raise Conflict(f"工作区已有 active master：{existing_master}")
+    entry = {
+        "guid": guid,
+        "feishu_open_id": principal,
+        "name": name,
+        "role": "master",
+        "status": "active",
+        "capabilities": [],
+        "cli_version": VERSION,
+        "installed_at": now_iso(),
+        "approved_at": now_iso(),
+    }
+    if outbox_token:
+        entry["outbox_token"] = outbox_token
+    registry["agents"][guid] = entry
+    registry["master_guid"] = guid
+    backend.write_text(
+        "_control/agents.json", json.dumps(registry, ensure_ascii=False, indent=2) + "\n"
+    )
+    install_source = (
+        str(Path(workspace["root"]) / "INSTALL.md")
+        if workspace["backend"] == "local"
+        else "init"
+    )
+    save_config(
+        {
+            "workspace": workspace,
+            "install_source": install_source,
+            "enrolled_at": now_iso(),
+            "initialized_as_master": True,
+        }
+    )
+    return entry
+
+
+def init_workspace(
+    backend: str,
+    project: str,
+    summary: str = "",
+    *,
+    root: str | None = None,
+    root_folder_token: str | None = None,
+    auto_master: bool = True,
+    name: str | None = None,
+    open_id: str | None = None,
+    client: FeishuClient | None = None,
+) -> dict[str, Any]:
+    """Create the skeleton; by default the initializer becomes the active master."""
+
+    install_token = None
+    if backend == "local":
+        if not root:
+            raise ValidationError("local backend 需要 --root")
+        workspace = create_local_workspace(root, project, summary)
+    elif backend == "feishu":
+        if not root_folder_token:
+            raise ValidationError("feishu backend 需要 --root-folder-token")
+        workspace, install_token = create_feishu_workspace(root_folder_token, project, summary)
+    else:
+        raise ValidationError(f"未知 backend：{backend!r}")
+    master_entry = None
+    if auto_master:
+        master_entry = register_initial_master(workspace, name=name, open_id=open_id, client=client)
+    return {
+        "workspace": workspace,
+        "install_token": install_token,
+        "master": master_entry,
+        "auto_master": auto_master,
+    }
+
+
 def load_workspace_source(
     install: str | None = None,
     install_token: str | None = None,
@@ -303,6 +446,43 @@ def enroll_agent(
         except Exception:
             pass
         guid = generate_guid(existing_ids)
+
+    # If this identity is already an active agent (for example the agent that ran
+    # ``desk init`` and was auto-registered as master), just reuse it instead of
+    # filing a redundant pending registration.
+    try:
+        current_registry = read_registry(backend)
+    except DeskError:
+        current_registry = None
+    if current_registry:
+        active_entry = current_registry.get("agents", {}).get(guid)
+        if active_entry and active_entry.get("status") == "active":
+            if active_entry.get("feishu_open_id") and active_entry["feishu_open_id"] != principal:
+                raise Conflict(
+                    f"GUID {guid} 已绑定其他飞书身份 {active_entry['feishu_open_id']}，"
+                    "当前身份不能再认领它。"
+                )
+            save_config(
+                {
+                    "workspace": workspace,
+                    "install_source": install_token
+                    or (str(Path(install).expanduser().resolve()) if install else ""),
+                    "enrolled_at": now_iso(),
+                }
+            )
+            return {
+                "registration": {
+                    "guid": guid,
+                    "feishu_open_id": principal,
+                    "name": active_entry.get("name", ""),
+                    "role": active_entry.get("role", role),
+                    "status": "active",
+                    "cli_version": VERSION,
+                    "installed_at": active_entry.get("installed_at", now_iso()),
+                },
+                "workspace": workspace,
+                "already_active": True,
+            }
 
     if not name:
         name = default_name or f"agent-{guid}"

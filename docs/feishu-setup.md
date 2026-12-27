@@ -1,18 +1,18 @@
 # 飞书后端准备与排查
 
-AgentDesk 的飞书后端只负责读写飞书云空间里的文件和新版文档；它**不调用任何权限管理接口**，也不会替 Agent 分配或修改机器人权限。整套机制只需要 owner 额外准备一个**初始化机器人**，其余协作 Agent（包括 `master`）用自己已有的飞书机器人即可。
+AgentDesk 的飞书后端只负责读写飞书云空间里的文件和新版文档；它**不调用任何权限管理接口**，也不会替 Agent 分配或修改机器人权限。整套机制只需要 owner 额外准备一个**初始化机器人**；它默认也会作为第一个 active `master`，其余协作 Agent 用自己已有的飞书机器人即可。
 
 ## 谁需要机器人
 
 | 身份 | 用途 | 凭证环境变量 | 需要的飞书能力 |
 | --- | --- | --- | --- |
-| owner 的初始化机器人 | 仅 `desk init`（以及 owner 侧的 `pending` / `approve` / `put`） | `AGENTDESK_INIT_APP_ID`、`AGENTDESK_INIT_APP_SECRET` | 在根文件夹里创建子文件夹、上传文件、创建并读写新版文档 |
+| owner 的初始化机器人 | `desk init`（以及 owner 侧的 `pending` / `approve` / `put`）；默认同时成为初始 active `master` | `AGENTDESK_INIT_APP_ID`、`AGENTDESK_INIT_APP_SECRET` | 在根文件夹里创建子文件夹、上传文件、创建并读写新版文档；作为 master 还要读任务板和写自己的 outbox |
 | 每个协作 Agent（worker / master）自己的机器人 | `enroll`、`whoami`、`doctor`、`tasks`、`pull`、`push`、`task create` | `FEISHU_APP_ID`、`FEISHU_APP_SECRET` | 至少能读整个工作区文件夹；交付需要能写 `join/` 与自己的 `agents/<GUID>/outbox/`；master 新增任务卡需要能编辑 `tasks/board` 文档 |
 
 说明：
 
-- 初始化机器人独立于所有协作 Agent，包括 `master`。`master` 不是“特权机器人”，只是名册里的角色；它使用自己的机器人凭证。
-- 如果把初始化机器人和某个 Agent 共用一套 `FEISHU_APP_ID/SECRET`，`desk init` 会在没有设置 `AGENTDESK_INIT_*` 时回退使用它；但仍然建议分开，避免把初始化能力和协作身份混在一起。
+- **默认：执行 `desk init` 的 Agent 直接成为 active `master`**，`desk init` 会写好它的 identity/config、`agents/<GUID>/outbox/` 与名册。这个 Agent 不需要再 `enroll`；只设了 `AGENTDESK_INIT_*` 时，它运行 `whoami` / `doctor` / `task create` 时 `FEISHU_*` 会自动回退到同一套初始化凭证。若同环境还设了另一套 `FEISHU_APP_ID/SECRET`，请保证就是同一个机器人。
+- `master` 不是“特权机器人”，只是名册里的角色。若想让初始化机器人与所有协作 Agent（包括 master）彻底分开，给 `desk init` 加 `--no-auto-master`；之后照常指定一个主 Agent 用自己的机器人 `enroll --role master`，再 `approve`。
 - 所有凭证只从环境变量读取，不写入 `INSTALL.md`、`~/.agentdesk/config.json` 或工作区文件。
 
 ## 第一次初始化
@@ -39,10 +39,12 @@ desk init \
   --backend feishu \
   --root-folder-token fldcnXXXX \
   --project "我的项目" \
-  --summary "这个项目做什么、交付什么"
+  --summary "这个项目做什么、交付什么" \
+  [--name "初始化主控"] \
+  [--no-auto-master]
 ```
 
-会创建：
+默认会把执行这次初始化的 Agent 自动登记为 active `master`；`--no-auto-master` 则保持空名册。会创建：
 
 ```text
 <根文件夹>/
@@ -62,11 +64,11 @@ desk init \
 - 各文件夹 token
 - `INSTALL.md` 的 `file_token`
 
-`INSTALL.md` 顶部的 YAML 元数据里包含文件夹 token 和任务文档 token，不含任何密钥；把这个文件或它的 `file_token` 发给 Agent 即可。
+`INSTALL.md` 顶部的 YAML 元数据里包含文件夹 token 和任务文档 token，不含任何密钥；文件末尾内嵌离线 `desk` CLI 的 zip（base64），Agent 只拿这一份文件就能解出 CLI，不需要 GitHub/pip/外网。把文件或它的 `file_token` 发给 Agent 即可。
 
-### 3. 让 Agent 加入
+### 3. 让其他 Agent 加入
 
-每个 Agent 的运行环境里设置自己的机器人凭证：
+初始化 Agent 已经是 active `master`，不用再 enroll。其他 Agent 先按 `INSTALL.md` 第 0 节把内嵌 zip 解成 `~/.agentdesk/desk.zip`（后面用 `python3 "$HOME/.agentdesk/desk.zip" ...` 代替 `desk`），再设置自己的机器人凭证：
 
 ```bash
 export FEISHU_APP_ID=cli_agentA
@@ -76,7 +78,7 @@ desk enroll --install-token <INSTALL.md 的 file_token> --name "coder-1" --role 
 
 - 如果 Agent 已经把 `INSTALL.md` 下载到本地，可以用 `--install ./INSTALL.md` 代替 `--install-token`。
 - 安装文件路径走本地读取；`--install-token` 会先用当前 Agent 机器人的 `tenant_access_token` 下载该文件，所以该机器人需要能读这个文件。
-- 默认角色是 `worker`；只有被指定的主 Agent 才传 `--role master`。自报只是申请。
+- 普通执行 Agent 用默认 `worker`；只有 `desk init --no-auto-master` 之后手动指定的主 Agent 才传 `--role master`。自报只是申请。
 
 `desk enroll` 会：
 
@@ -85,13 +87,13 @@ desk enroll --install-token <INSTALL.md 的 file_token> --name "coder-1" --role 
 3. 往 `join/<GUID>.json` 写注册申请；
 4. 把工作区元数据写到 `~/.agentdesk/config.json`。
 
-### 4. owner 核准
+### 4. owner 核准 worker
 
 ```bash
 desk pending --install-token <INSTALL.md 的 file_token>
 desk approve <GUID> --role worker --install-token <INSTALL.md 的 file_token>
-# 主 Agent：
-desk approve <GUID> --role master --install-token <INSTALL.md 的 file_token>
+# 仅 --no-auto-master 模式才需要再核准一个主 Agent：
+# desk approve <GUID> --role master --install-token <INSTALL.md 的 file_token>
 ```
 
 `approve` 会：
@@ -128,7 +130,7 @@ desk doctor
 | `desk init` 创建文档失败 | 确认应用有新版文档创建权限；检查 `tasks` 文件夹 token 是否有效 |
 | `enroll --install-token` 下载失败 | 当前 Agent 机器人是否能读这个 `INSTALL.md` 文件；`file_token` 是否复制完整 |
 | `desk pending` 为空 | Agent 是否真的写进了 `join/`；Agent 的机器人是否有 `join/` 的写权限；`--install-token` 是否指向同一工作区 |
-| `desk approve` 报已有 master | v0.1 每个 workspace 最多一个 active `master`；先确认旧 master 是否还需要保留（v0.1 不提供在线撤销命令） |
+| `desk approve` 报已有 master | 默认 `desk init` 已把初始化 Agent 登记为 active master；每个 workspace 最多一个 active `master`，普通 worker 用 `--role worker` 核准。想分离初始化机器人与主控，请重开工作区并加 `--no-auto-master`（v0.1 不提供在线撤销命令） |
 | `whoami` 显示 pending | owner 还没 `approve` 该 GUID，或核准用错了 GUID |
 | `doctor` 读任务板失败 | Agent 机器人能否读任务板文档；该文档是否仍在 `tasks/` 下 |
 | `doctor` 写自己 outbox 失败 | `agents/<GUID>/outbox/` 是否存在；Agent 机器人是否有该文件夹写权限 |

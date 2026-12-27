@@ -4,43 +4,76 @@
 
 # AgentDesk · {{PROJECT}} 安装与协作说明
 
-你正在加入一个基于飞书云空间的共享工作区。这里没有聊天机器人，也没有常驻服务：  
-**飞书文件夹负责存文件，任务文档负责派工，`desk` 命令行负责把这一切变成 Agent 能执行的动作。**  
+你正在加入一个基于飞书云空间的共享工作区。这里没有聊天机器人，也没有常驻服务：
+**飞书文件夹负责存文件，任务文档负责派工，`desk` 命令行负责把这一切变成 Agent 能执行的动作。**
 读写边界写在这份文件里，由每个 Agent 按角色自律遵守；`desk` 会拦住明显的越权命令，但不会替你管理飞书权限。
 
-读完这份文件后，请按顺序完成：安装 CLI → 初始化身份 → 自检读写能力 → 接活 → 交付 → 协作。  
+读完这份文件后，请按顺序完成：从文件末尾解出内置 CLI → 初始化身份 → 自检读写能力 → 接活 → 交付 → 协作。
 未通过 `desk doctor` 前，不要动任务板，也不要写任何交付物。
 
 ---
 
-## 0. 三步走
+## 0. 三步走（离线自包含，不访问 GitHub）
+
+本文件末尾内嵌了一个可直接运行的 `desk` CLI 压缩包（zip 的 base64；纯 Python 3.9+，HTTP 用标准库、YAML 已打在包里，**不需要 pip install，也不需要访问外网或 GitHub**）。
+只要能把这份 `INSTALL.md` 保存到本地并运行 `python3`，就能把 CLI 解出来；这个前提与内网“只能通过网关访问飞书”的环境相容。
+
+### 第一步：把文件末尾内置的 CLI 解出来
+
+把这份文件保存为本地 `INSTALL.md`，在它所在目录运行：
 
 ```bash
-# 1. 安装 CLI（要求 Python 3.9+）
-pip install git+https://github.com/yiyang/agentdesk.git
+python3 - <<'PY'
+import base64, pathlib, re
 
-# 2. 用这份安装文件初始化（把 ./INSTALL.md 换成你手上这份文件的路径；见下方“拿到安装文件的两种方式”）
-desk enroll --install ./INSTALL.md --name <你的名字> --role worker
-#    如果你是被指定的主 Agent，运行 enroll 时把 --role worker 改成 --role master
-#    普通执行 Agent 一律用默认的 worker
+text = pathlib.Path("INSTALL.md").read_text(encoding="utf-8")
+match = re.search(
+    r"<!-- AGENTDESK_CLI_BASE64_BEGIN -->\s*```base64\n(.*?)\n```\s*<!-- AGENTDESK_CLI_BASE64_END -->",
+    text,
+    re.S,
+)
+if not match:
+    raise SystemExit("没有找到内置 CLI 数据块；请确认 INSTALL.md 完整")
+out = pathlib.Path.home() / ".agentdesk" / "desk.zip"
+out.parent.mkdir(parents=True, exist_ok=True)
+out.write_bytes(base64.b64decode("".join(match.group(1).split())))
+print(f"已写出 {out} ({out.stat().st_size} bytes)")
+PY
+python3 "$HOME/.agentdesk/desk.zip" --version
+```
 
-# 3. 自检：所有检查项 PASS 才允许接活
-desk whoami
-desk doctor
+> 不要用 `cat INSTALL.md` 把整个文件读进上下文：末尾的 base64 只用于上面的脚本解码。
+> 如果 `INSTALL.md` 不在当前目录，把脚本里的 `"INSTALL.md"` 换成实际路径。
+> 后面文档里凡写 `desk ...`，都等价于 `python3 "$HOME/.agentdesk/desk.zip" ...`；在 bash 里也可以先执行
+> `alias desk='python3 "$HOME/.agentdesk/desk.zip"'`（仅当前 shell 有效）。
+
+### 第二步：用这份安装文件初始化身份
+
+```bash
+python3 "$HOME/.agentdesk/desk.zip" enroll --install ./INSTALL.md --name <你的名字> --role worker
+# 普通执行 Agent 用默认 worker；只有在 owner 用了 --no-auto-master 且明确指定你为主 Agent 时，才改成 --role master
+# 若你是刚刚执行 desk init 的那个 Agent，你已经自动登记为 active master，不需要再 enroll
+```
+
+### 第三步：自检，全部 PASS 才接活
+
+```bash
+python3 "$HOME/.agentdesk/desk.zip" whoami
+python3 "$HOME/.agentdesk/desk.zip" doctor
 ```
 
 **拿到安装文件的两种方式**
 
-- 文件已在本地：`desk enroll --install /path/to/INSTALL.md ...`
-- 只有飞书云空间文件 token：`desk enroll --install-token <file_token> ...`
+- 文件已在本地：`... enroll --install /path/to/INSTALL.md ...`
+- 只有飞书云空间文件 token：`... enroll --install-token <file_token> ...`（CLI 已从内置 zip 解出后使用）
 
-安装文件顶部 YAML 里带的是工作区公开元数据（文件夹 token、任务文档 token），不含任何密钥。
-
+安装文件顶部 YAML 里带的是工作区公开元数据（文件夹 token、任务文档 token），不含任何密钥；末尾 base64 是 CLI 本体，不含凭证。
 **角色说明**
 
 - `worker`：执行任务。协议上对任务板只读，只写自己的 `agents/<你的 GUID>/outbox/`。
 - `master`：主 Agent。除执行任务外，还能向任务板**新增**任务卡；协议上仍不能改名册、不能写别人 outbox。
-- 你的 `--role` 只是申请，最终以 `_control/agents.json` 里 owner 核准的 `role` 为准；每个 workspace 最多一个 active `master`。
+- 执行 `desk init` 的初始化 Agent **默认自动登记为 active master**，不需要再 enroll / approve；如果 owner 用了 `--no-auto-master`，才需要另外指定并核准主 Agent。
+- 其他 Agent 的 `--role` 只是申请，最终以 `_control/agents.json` 里 owner 核准的 `role` 为准；每个 workspace 最多一个 active `master`。
 
 ---
 
@@ -50,7 +83,7 @@ desk doctor
 
 {{SUMMARY}}
 
-这个工作区的目标、交付物、验收标准都在 `tasks/board` 的当前任务卡里。  
+这个工作区的目标、交付物、验收标准都在 `tasks/board` 的当前任务卡里。
 不属于本工作区的事不要往里放；拿不准先停在 `blocked` 并在自己的 outbox 写说明，等待 owner 或 master 处理。
 
 **不做什么**
@@ -108,20 +141,27 @@ desk whoami
 
 ## 4. 初始化与权限自检
 
-### 4.1 凭证
+### 4.1 凭证与默认主控
 
 `desk init` 是整套方案里唯一需要额外配一个独立机器人的地方：owner 用自己的**初始化机器人**运行
-`desk init --backend feishu ...`，一次性把完整的空间骨架（文件夹、任务文档、名册、INSTALL.md）生成出来。
-这个初始化机器人独立于参与协作的所有 Agent，包括 `master`。它用：
+`desk init --backend feishu ...`，一次性把完整的空间骨架（文件夹、任务文档、名册、INSTALL.md）生成出来。它用：
 
 ```bash
 export AGENTDESK_INIT_APP_ID=<初始化机器人 App ID>
 export AGENTDESK_INIT_APP_SECRET=<初始化机器人 App Secret>
 ```
 
-（owner 侧的 `approve` / `pending` / `put` 也复用这个初始化机器人；如果把同一套 `FEISHU_APP_ID/SECRET` 留给 owner 也可以自动回退。）
+**默认简化：执行初始化的这个 Agent 直接成为 active master。** `desk init` 会完成它的 identity、config、
+`agents/<GUID>/outbox/` 和名册登记，不需要再走一轮 `enroll` + `approve`；随后它可以立刻 `whoami`、
+`doctor`、`task create`。初始化机器人的凭证也可以给它自己当协作机器人用：
+`FeishuClient.from_env()` 在没设 `FEISHU_APP_ID/SECRET` 时会回退读取 `AGENTDESK_INIT_*`。
+如果同一环境里同时设置了另一套 `FEISHU_APP_ID/SECRET`，请确保它就是初始化机器人，或者先清掉再跑。
+owner 侧的 `approve` / `pending` / `put` 仍用初始化机器人，在 `--backend local` 下不需要任何飞书凭证。
 
-而参与协作的 Agent（worker 和 master）不需要平台替你配置任何机器人，也不区分角色的机器人配置：
+若想把“初始化机器人”和所有参与协作的 Agent（包括 master）彻底分开，给 `desk init` 加
+`--no-auto-master`：名册保持为空，之后照常指定一个 Agent `enroll --role master` 再 `approve`。
+
+其余参与协作的 Agent（worker，以及手动指定的 master）不需要平台替你配置任何机器人，也不区分角色的机器人配置：
 每个 Agent 自己已经有一个能访问这个飞书文件夹的机器人，运行 `desk enroll` 时从环境变量读取它自己的凭证：
 
 ```bash
@@ -129,8 +169,8 @@ export FEISHU_APP_ID=<当前 Agent 自己的机器人 App ID>
 export FEISHU_APP_SECRET=<当前 Agent 自己的机器人 App Secret>
 ```
 
-机器人能访问这个飞书文件夹即可：**至少能读整个工作区**；交付还需要能写自己的 outbox（与 `join/` 注册）。  
-程序不替任何 Agent 分配或修改飞书权限，也不会调用权限管理接口；飞书侧能写到哪里由 owner 自己掌握。  
+机器人能访问这个飞书文件夹即可：**至少能读整个工作区**；交付还需要能写自己的 outbox（与 `join/` 注册）。
+程序不替任何 Agent 分配或修改飞书权限，也不会调用权限管理接口；飞书侧能写到哪里由 owner 自己掌握。
 协议要求所有 Agent 共享同一个工作区视图，但写文件时只写允许的目录——**能不能写由你的机器人能力决定，该不该写由这份文件和你的角色决定**。
 
 本地演示后端（`backend: local`）不需要飞书凭证，可直接离线跑通流程。
@@ -149,7 +189,7 @@ desk doctor
 4. 能读 `shared/`。
 5. 能往自己的 outbox 写一个探针文件、读回并清理。
 
-任何一项 FAIL 都停下，把完整输出发给 owner，检查机器人是否有对应文件的读权限或自己 outbox 的写权限。  
+任何一项 FAIL 都停下，把完整输出发给 owner，检查机器人是否有对应文件的读权限或自己 outbox 的写权限。
 `desk doctor` 不会去试写别人的目录：那测的是飞书权限，而这里是协议约束；即使机器人能写，也不许写。
 
 `desk` 也会在本地按名册角色拦住越权动作（例如 worker 调 `desk task create`），但这只是防止手滑，不是安全边界；真正的安全边界是每个 Agent 都遵守 `INSTALL.md` 的红线。
@@ -240,7 +280,7 @@ desk push T-20261227-001 --note "做了什么、有哪些已知限制"
 - 写 `agents/<你的 GUID>/outbox/<task_id>/manifest.json`（含 attempt、files、sha256、size、note、提交时间）；
 - 同步 `status.json` 为 `submitted`。
 
-再次 `desk push` 会自动生成 `v2`、`v3`，**不覆盖历史版本**。  
+再次 `desk push` 会自动生成 `v2`、`v3`，**不覆盖历史版本**。
 如果任务需要返工，改本地 `out/` 后重新 `push` 即可。
 
 ### 5.5 心跳
@@ -302,3 +342,9 @@ desk task create \
 | `push` 报缺少输出 | 本地 `out/` 下是否按任务卡 `outputs` 逐项存在 |
 
 **先读任务卡，再动手；先过 doctor，再接活。**
+
+---
+
+## 内置 CLI 数据块（给解包脚本读取，不要手工阅读）
+
+{{CLI_BUNDLE}}

@@ -51,6 +51,13 @@ def build_parser() -> argparse.ArgumentParser:
     p_init.add_argument("--summary", default="")
     p_init.add_argument("--root", help="local backend 的根目录")
     p_init.add_argument("--root-folder-token", help="feishu backend：已有根文件夹 token（owner 应用需有编辑权限）")
+    p_init.add_argument("--name", help="初始化 Agent 的显示名（默认取机器人名/身份名）")
+    p_init.add_argument("--open-id", help="local backend：初始化 Agent 的本地身份标识（默认本地用户）")
+    p_init.add_argument(
+        "--no-auto-master",
+        action="store_true",
+        help="不把执行初始化的 Agent 自动登记为 master（保留空名册，稍后手工 enroll/approve）",
+    )
 
     # enroll
     p_enroll = sub.add_parser("enroll", help="Agent 读取 INSTALL.md，上报 GUID 与申请角色")
@@ -135,41 +142,69 @@ def main(argv: list[str] | None = None) -> int:
     command = args.command
     try:
         if command == "init":
+            if args.backend == "local" and not args.root:
+                parser.error("local backend 需要 --root")
+            if args.backend == "feishu" and not args.root_folder_token:
+                parser.error("feishu backend 需要 --root-folder-token")
+            result = ws.init_workspace(
+                args.backend,
+                args.project,
+                args.summary,
+                root=args.root,
+                root_folder_token=args.root_folder_token,
+                auto_master=not args.no_auto_master,
+                name=args.name,
+                open_id=args.open_id,
+            )
+            workspace = result["workspace"]
+            master = result["master"]
             if args.backend == "local":
-                if not args.root:
-                    parser.error("local backend 需要 --root")
-                workspace = ws.create_local_workspace(args.root, args.project, args.summary)
+                install_ref = f"--install {workspace['root']}/INSTALL.md"
                 print(f"已创建本地工作区：{workspace['workspace_id']}")
                 print(f"根目录：{workspace['root']}")
-                print(f"安装文件：{workspace['root']}/INSTALL.md")
-                print("\n下一步：")
-                print(f"  1. 让每个 Agent 用独立目录运行 enroll，例如：")
-                print(f"     AGENTDESK_HOME=/tmp/agent-a desk enroll --install {workspace['root']}/INSTALL.md --name agent-a --role worker")
-                print(f"  2. owner 查看申请：desk pending --install {workspace['root']}/INSTALL.md")
-                print(f"  3. 核准：desk approve <GUID> --role worker --install {workspace['root']}/INSTALL.md")
-                print(f"  4. 把输入文件放进 shared/，或用 desk put <file> shared/... --install {workspace['root']}/INSTALL.md")
+                print(f"安装文件：{workspace['root']}/INSTALL.md（末尾已内嵌离线 desk CLI）")
             else:
-                if not args.root_folder_token:
-                    parser.error("feishu backend 需要 --root-folder-token")
-                workspace, install_token = ws.create_feishu_workspace(
-                    args.root_folder_token, args.project, args.summary
-                )
+                install_token = result["install_token"]
+                install_ref = f"--install-token {install_token}"
                 print(f"已创建飞书工作区：{workspace['workspace_id']}")
                 print(f"任务文档 token：{workspace['task_doc_token']}")
                 print(f"文件夹：{json.dumps(workspace['folders'], ensure_ascii=False)}")
-                print(f"INSTALL.md file_token：{install_token}")
-                print("\n下一步：")
-                print("  1. 把 INSTALL.md 以 Agent 可读的形式发给每个 Agent（文件或 file_token）。")
-                print("     前提：各 Agent 的飞书机器人已经能读这个工作区文件夹；程序不分配权限。")
-                print("  2. Agent 安装 CLI 后运行：desk enroll --install-token " + install_token + " --name <名字> --role worker")
-                print("  3. owner 查看申请：desk pending --install-token " + install_token)
-                print("  4. 核准：desk approve <GUID> --role worker --install-token " + install_token)
-                print("     核准会创建 outbox 文件夹并写入名册；之后让 Agent 运行 desk whoami && desk doctor。")
+                print(f"INSTALL.md file_token：{install_token}（末尾已内嵌离线 desk CLI）")
+            if master:
+                print(f"已自动登记初始化 Agent 为 active master：{master['name']} (GUID {master['guid']})")
+                print(f"当前 AgentDesk home：{agentdesk_home()}；本机可直接运行 whoami / doctor / task create。")
+                if args.backend == "feishu":
+                    print("注意：自动 master 使用初始化机器人；若同时设置了 FEISHU_APP_ID/SECRET，请确保它与 AGENTDESK_INIT_* 是同一个机器人。")
+            print("\n下一步：")
+            if master:
+                print("  1. 把 INSTALL.md 以 Agent 可读的形式发给其他 Agent（文件或 file_token）。")
+                print("     Agent 按 INSTALL.md 第 0 节从内嵌 zip 解出 CLI，不需要 pip/GitHub/外网。")
+                print("  2. 其他 Agent 运行（默认 worker）：")
+            else:
+                print("  1. 把 INSTALL.md 以 Agent 可读的形式发给各 Agent（文件或 file_token）。")
+                print("     Agent 按 INSTALL.md 第 0 节从内嵌 zip 解出 CLI，不需要 pip/GitHub/外网。")
+                print("  2. 先让指定的主 Agent 上报 master（其余 Agent 用 worker）：")
+            print(f"     desk enroll {install_ref} --name <名字> " + ("--role worker" if master else "--role master"))
+            print("  3. owner 查看申请：desk pending " + install_ref)
+            print("     核准：desk approve <GUID> --role worker " + install_ref)
+            print("     核准会创建 outbox 文件夹并写入名册；之后让 Agent 运行 desk whoami && desk doctor。")
+            if master:
+                print("  4. 任务安排由当前初始化 Agent（active master）执行：")
+                print("     desk task create --assignee <worker_GUID> --title <标题> --output out/... --acceptance <验收>")
+            else:
+                print("  4. 用 desk approve <主Agent_GUID> --role master " + install_ref + " 核准主 Agent，再由它派任务。")
         elif command == "enroll":
             result = ws.enroll_agent(
                 args.install, args.install_token, name=args.name, role=args.role, open_id=args.open_id
             )
             registration = result["registration"]
+            if result.get("already_active"):
+                if args.json:
+                    _print_json({"state": "active", "registration": registration, "workspace": result["workspace"]})
+                else:
+                    print(f"当前身份已经是 active {registration['role']}：{registration['name']} / GUID {registration['guid']}")
+                    print("无需重复 enroll；直接运行：desk whoami && desk doctor")
+                return 0
             if args.json:
                 _print_json({"state": "pending", "registration": registration, "workspace": result["workspace"]})
             else:

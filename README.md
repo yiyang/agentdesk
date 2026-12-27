@@ -9,7 +9,7 @@
 3. 用 8 位短 GUID 和 `worker` / `master` 角色把 Agent 编入名册，把任务写进飞书文档里的任务卡。
 4. 用极薄的 `desk` CLI 完成上报、自检、拉任务、提交带 SHA256 的版本化交付。
 
-> 只有 owner 的一次性初始化需要配置一个独立机器人（`desk init` 用来生成整套骨架）。参与协作的 Agent——包括 `master`——直接用各自已有的飞书机器人访问文件夹即可；程序不分配、不修改飞书权限，读写边界靠 `INSTALL.md` 里的协议和角色自律遵守。
+> 只有 owner 的一次性初始化需要配置一个独立机器人（`desk init` 用来生成整套骨架）。**执行初始化的 Agent 默认直接成为 active `master`**，不用再 enroll/approve；用 `--no-auto-master` 可恢复成“初始化机器人与所有协作 Agent 分离”的旧流程。参与协作的 Agent——包括手动指定的 `master`——直接用各自已有的飞书机器人访问文件夹即可；程序不分配、不修改飞书权限，读写边界靠 `INSTALL.md` 里的协议和角色自律遵守。
 
 ## 它是怎么工作的
 
@@ -25,21 +25,29 @@
     └── _control/agents.json     owner 核准的名册：身份、角色、状态、outbox 路径
 ```
 
-- **自描述**：把 `INSTALL.md` 以可读形式发给 Agent，Agent 读完就知道全流程；文件头部的 YAML 只含工作区元数据（文件夹 token、任务文档 token），不含密钥。
+- **自描述且离线自包含**：`INSTALL.md` 末尾内嵌 `desk` CLI 的 zip（base64），Agent 只要拿到这一份文件就能解出 CLI；不需要 pip、GitHub 或外网，适配只能经网关访问飞书的内网 Agent。文件头部的 YAML 只含工作区元数据（文件夹 token、任务文档 token），不含密钥。
 - **短 GUID**：8 位小写 Crockford Base32，无前缀（如 `7k3m9q2p`），首次 `desk enroll` 生成并保存在 `~/.agentdesk/identity.json`，重装复用。
-- **角色自报 + owner 核准**：Agent 用 `desk enroll --role worker|master` 申请角色；owner 用 `desk approve <GUID> --role ...` 写入名册。每个 workspace 最多一个 active `master`。
+- **初始化即主控，其余自报 + 核准**：执行 `desk init` 的 Agent 自动写入名册成为 active `master`（identity、config、outbox 一并就绪）；其他 Agent 用 `desk enroll --role worker|master` 申请角色，owner 用 `desk approve <GUID> --role ...` 写入名册。每个 workspace 最多一个 active `master`。
 - **任务协议**：任务板是飞书文档；每个任务一个 `## T-... 标题` 小节 + 一个 YAML 代码块 + 可选正文；一张卡一个 `assignee`（GUID），多 Agent 接力用 `depends_on`。
 - **交付协议**：`desk pull` 下载输入和 `task.json`；Agent 把产物写进本地 `out/`；`desk push` 上传到自己的 outbox `v<N>/out/`，生成 `manifest.json`（attempt、文件、大小、SHA256、note、时间），不覆盖历史版本。
 - **读写边界**：协议规定 worker 对任务板只读、只写自己的 outbox；master 额外能向任务板新增任务卡。`desk` 会在本地按名册角色拦截明显越权命令（如 worker 调 `desk task create`），但这不是安全边界——**能不能写由机器人权限决定，该不该写由 `INSTALL.md` 决定**。
 
 ## 安装
 
-要求 Python 3.9+。依赖只有 `requests` 和 `PyYAML`。
+要求 Python 3.9+。CLI 支持两种拿法：
+
+**方式 A：内嵌在 `INSTALL.md` 里（内网、无外网环境用这个）**
+
+`desk init` 生成的 `INSTALL.md` 末尾带 `agentdesk/desk_bundle.zip` 的 base64（内含 `agentdesk` 包和纯 Python 版 PyYAML，HTTP 走标准库，无需 `pip install`）。Agent 按 `INSTALL.md` 第 0 节把 base64 还原成 `~/.agentdesk/desk.zip`，之后用 `python3 "$HOME/.agentdesk/desk.zip" ...` 调用即可。只需要 Python 3.9+，不访问 GitHub/PyPI。
+
+**方式 B：在能访问 GitHub 的机器上 pip 安装**
 
 ```bash
 pip install git+https://github.com/yiyang/agentdesk.git
 desk --version
 ```
+
+运行时依赖只有 PyYAML（飞书客户端用标准库 `urllib`）。仓库内 `agentdesk/desk_bundle.zip` 是发布物，维护者改完源码后运行 `python3 scripts/build_bundle.py` 重建。
 
 本地离线演示（不需要飞书凭证）：
 
@@ -49,7 +57,7 @@ bash examples/demo.sh
 
 ## 快速开始：飞书后端
 
-### 1. owner 用初始化机器人建工作区
+### 1. 用初始化机器人建工作区（默认即 master）
 
 只需要为初始化准备一个独立机器人（飞书自建应用），给它目标根文件夹的创建/编辑权限，然后：
 
@@ -63,13 +71,15 @@ desk init --backend feishu \
   --summary "这个项目做什么、交付什么"
 ```
 
-`desk init` 会一次性生成：`tasks/`、`shared/`、`agents/`、`deliverables/`、`join/`、`_control/` 子文件夹、任务板飞书文档、初始名册、`INSTALL.md`，并打印 `INSTALL.md` 的 `file_token`。
+`desk init` 会一次性生成：`tasks/`、`shared/`、`agents/`、`deliverables/`、`join/`、`_control/` 子文件夹、任务板飞书文档、初始名册、末尾内嵌离线 CLI 的 `INSTALL.md`，并打印 `INSTALL.md` 的 `file_token`。
 
-初始化机器人是唯一需要额外配置的机器人；owner 侧的 `pending`、`approve`、`put` 也复用它。Agent 侧的机器人不在程序里配置或分配权限。
+**默认行为：执行本次初始化的这个 Agent 自动登记为 active `master`**（写 identity/config、创建 `agents/<GUID>/outbox/`、更新名册），不需要再 enroll/approve，可立刻 `whoami`、`doctor`、`task create`。初始化机器人默认也可以当它自己的协作机器人用：只设了 `AGENTDESK_INIT_*` 时，`FEISHU_*` 读取会自动回退；若同环境还设了另一套 `FEISHU_APP_ID/SECRET`，请保证是同一个机器人。想恢复“初始化机器人独立于所有协作 Agent”的旧流程，加 `--no-auto-master`，再照常指定一个 Agent `enroll --role master` 并 `approve`。
 
-### 2. 把 `INSTALL.md` 发给 Agent
+初始化机器人仍是唯一需要额外配置的机器人；owner 侧的 `pending`、`approve`、`put` 也复用它。其他 Agent 的机器人不在程序里配置或分配权限。
 
-每个 Agent 自己已有能读这个文件夹的飞书机器人（至少能读；要交付则需要能写自己的 outbox 与 `join/`）。Agent 设置自己的凭证后运行：
+### 2. 把 `INSTALL.md` 发给其他 Agent
+
+每个 Agent 自己已有能读这个文件夹的飞书机器人（至少能读；要交付则需要能写自己的 outbox 与 `join/`）。Agent 先按 `INSTALL.md` 第 0 节从文件末尾解出内置的 `desk.zip`（`python3 "$HOME/.agentdesk/desk.zip" ...`），设置凭证后运行：
 
 ```bash
 export FEISHU_APP_ID=<该 Agent 自己的机器人 App ID>
@@ -77,18 +87,15 @@ export FEISHU_APP_SECRET=<该 Agent 自己的机器人 App Secret>
 
 desk enroll --install-token <INSTALL.md file_token> \
   --name <显示名> --role worker
-# 被指定的主 Agent 才用 --role master；普通执行 Agent 用默认 worker
 ```
 
-> `--role` 只是申请，最终以 owner 核准为准。master 不需要单独的机器人配置，只是名册里的角色不同。
+> 普通执行 Agent 用默认 worker；初始化 Agent 已经是 active master，重复 enroll 会直接返回 active，不会生成重复申请。`--role` 只是申请，最终以 owner 核准为准。
 
-### 3. owner 核准
+### 3. owner 核准 worker
 
 ```bash
 desk pending --install-token <INSTALL.md file_token>
 desk approve <8位GUID> --role worker --install-token <INSTALL.md file_token>
-# 如需主 Agent：
-desk approve <另一个8位GUID> --role master --install-token <INSTALL.md file_token>
 ```
 
 `approve` 会创建 `agents/<GUID>/outbox/` 并把 Agent 写进 `_control/agents.json`。程序不调用任何飞书权限管理接口，也不会修改机器人权限。
@@ -113,11 +120,17 @@ desk push T-20261227-XXXX --note "本次提交说明"
 `backend: local` 把同样的目录结构放在本地磁盘上，用于跑通流程、写测试和演示：
 
 ```bash
-desk init --backend local --root ./demo-workspace --project "本地演示"
+AGENTDESK_HOME=/tmp/agent-master AGENTDESK_LOCAL_OPEN_ID=ou_master \
+  desk init --backend local --root ./demo-workspace --project "本地演示" --name master
+# 执行 init 的 /tmp/agent-master 已自动成为 active master
+AGENTDESK_HOME=/tmp/agent-master AGENTDESK_LOCAL_OPEN_ID=ou_master desk whoami
+
 AGENTDESK_HOME=/tmp/agent-a AGENTDESK_LOCAL_OPEN_ID=ou_a \
   desk enroll --install ./demo-workspace/INSTALL.md --name agent-a --role worker
-desk pending --install ./demo-workspace/INSTALL.md
-desk approve <GUID> --role worker --install ./demo-workspace/INSTALL.md
+AGENTDESK_HOME=/tmp/agent-master AGENTDESK_LOCAL_OPEN_ID=ou_master \
+  desk pending --install ./demo-workspace/INSTALL.md
+AGENTDESK_HOME=/tmp/agent-master AGENTDESK_LOCAL_OPEN_ID=ou_master \
+  desk approve <GUID> --role worker --install ./demo-workspace/INSTALL.md
 AGENTDESK_HOME=/tmp/agent-a desk whoami && AGENTDESK_HOME=/tmp/agent-a desk doctor
 ```
 
@@ -127,8 +140,8 @@ AGENTDESK_HOME=/tmp/agent-a desk whoami && AGENTDESK_HOME=/tmp/agent-a desk doct
 
 | 命令 | 谁运行 | 作用 |
 | --- | --- | --- |
-| `desk init --backend local --root <dir> --project <name>` | owner | 创建本地工作区骨架与 `INSTALL.md` |
-| `desk init --backend feishu --root-folder-token <token> --project <name>` | owner（初始化机器人） | 创建飞书文件夹、任务文档、名册、`INSTALL.md` |
+| `desk init --backend local --root <dir> --project <name> [--name <显示名>] [--no-auto-master]` | owner | 创建本地工作区骨架与 `INSTALL.md`，默认把初始化 Agent 登记为 active master |
+| `desk init --backend feishu --root-folder-token <token> --project <name> [--name <显示名>] [--no-auto-master]` | owner（初始化机器人） | 创建飞书文件夹、任务文档、名册、`INSTALL.md`，默认把初始化 Agent 登记为 active master |
 | `desk enroll --install <path>` / `--install-token <token>` | Agent | 生成/复用短 GUID，申请 `worker` 或 `master`，写 `join/<GUID>.json` |
 | `desk whoami` | Agent | 查看 GUID、角色、状态、协议读写边界 |
 | `desk doctor` | Agent | 身份与读写能力自检，全部 PASS 再接活 |
@@ -200,7 +213,7 @@ revision: 1
       "role": "worker",
       "status": "active",
       "capabilities": [],
-      "cli_version": "0.1.0",
+      "cli_version": "0.1.1",
       "installed_at": "2026-12-27T00:00:00Z",
       "approved_at": "2026-12-27T00:05:00Z",
       "outbox_token": "fld..."
@@ -226,9 +239,11 @@ agentdesk/
 │   ├── guid.py             # 8 位短 GUID
 │   ├── models.py           # 角色、状态、名册
 │   ├── config.py           # ~/.agentdesk 身份与配置
+│   ├── desk_bundle.zip     # 发布物：内嵌 INSTALL.md 的离线 CLI zip（含纯 Python PyYAML）
 │   └── backends/
 │       ├── local.py        # 本地目录后端
-│       └── feishu.py       # 飞书云空间 + 新版文档后端
+│       └── feishu.py       # 飞书云空间 + 新版文档后端（HTTP 用标准库）
+├── scripts/build_bundle.py # 重建 agentdesk/desk_bundle.zip
 ├── template/INSTALL.md     # 自描述安装模板（示例/源文件，打包用包内副本）
 ├── examples/demo.sh        # 本地离线演示
 ├── docs/feishu-setup.md    # 飞书侧准备与排查
@@ -252,7 +267,7 @@ agentdesk/
 python3 -m unittest discover -s tests -v
 ```
 
-测试不依赖真实飞书凭证：本地后端跑完整多 Agent 流程；飞书后端用内存假客户端验证路径映射、文档任务卡读写与初始化机器人分离。
+测试不依赖真实飞书凭证：本地后端跑完整多 Agent 流程（含初始化即 master、`--no-auto-master`、内嵌 zip 解码可运行）；飞书后端用内存假客户端验证路径映射、文档任务卡读写与初始化自动 master。
 
 ## License
 

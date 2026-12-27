@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.1.1 — 2026-12-27
+
+- `INSTALL.md` 离线自包含：末尾内嵌 `desk` CLI 的 zip（base64，包含 `agentdesk` 与纯 Python PyYAML），Agent 无需 pip / GitHub / 外网，只需这份文件即可解出并运行 CLI；适用于只能经网关访问飞书的内网环境。
+- 飞书客户端改用标准库 `urllib`，运行时第三方依赖只剩 PyYAML；新增 `scripts/build_bundle.py` 重建内嵌 zip。
+- 简化接入：`desk init` 默认把执行初始化的 Agent 自动登记为 active `master`（identity/config/outbox/名册一次就绪，无需再 enroll+approve）；初始化机器人凭证可作为其自身协作凭证回退使用。新增 `desk init --name`、`--no-auto-master`、`--open-id`（local）保留旧流程。
+- `desk enroll` 遇到已 active 的身份会直接返回 active，不再生成重复申请。
+- 更新 `INSTALL.md` 模板、README、飞书配置文档、离线 demo 与测试（内嵌 zip 解码运行、自动 master、手动主控流程、飞书初始化自动 master）。
+
 ## 0.1.0 — 2026-12-27
 
 首个公开版本。

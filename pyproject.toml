@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "agentdesk"
-version = "0.1.0"
+version = "0.1.1"
 description = "Self-describing shared workspace for multi-agent collaboration on Feishu"
 readme = "README.md"
 requires-python = ">=3.9"
@@ -17,7 +17,6 @@ classifiers = [
   "Operating System :: OS Independent",
 ]
 dependencies = [
-  "requests>=2.31",
   "PyYAML>=6.0",
 ]
 
@@ -31,4 +30,4 @@ desk = "agentdesk.cli:main"
 include = ["agentdesk*"]
 
 [tool.setuptools.package-data]
-agentdesk = ["INSTALL.template.md"]
+agentdesk = ["INSTALL.template.md", "desk_bundle.zip"]

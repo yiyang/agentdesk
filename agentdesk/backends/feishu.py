@@ -8,10 +8,13 @@ from Feishu folder/document permissions, not from a broker in this process.
 from __future__ import annotations
 
 import json
+import json as _json
 import os
+import urllib.error
+import urllib.parse
+import urllib.request
+import uuid
 from typing import Any
-
-import requests
 
 from ..errors import (
     BackendError,
@@ -28,30 +31,134 @@ DEFAULT_BASE_URL = "https://open.feishu.cn/open-apis"
 PERMISSION_CODES = {1063002, 1063004, 1063005, 1254002, 1254003, 1770032, 131006}
 
 
+class _UrllibResponse:
+    """Tiny response shim so the client can also run from a stdlib-only zip."""
+
+    def __init__(self, status_code: int, headers: dict[str, str], content: bytes):
+        self.status_code = status_code
+        self.headers = {key.lower(): value for key, value in headers.items()}
+        self.content = content
+
+    @property
+    def text(self) -> str:
+        return self.content.decode("utf-8", "replace")
+
+    def json(self) -> Any:
+        return json.loads(self.content.decode("utf-8"))
+
+
+class _UrllibSession:
+    """A minimal requests-like transport built on ``urllib.request``.
+
+    Supporting only the exact shapes used by ``FeishuClient`` keeps the CLI free of
+    third-party HTTP dependencies, which is what makes the embedded zip portable into
+    an intranet environment that can only reach Feishu.
+    """
+
+    def request(
+        self,
+        method: str,
+        url: str,
+        *,
+        headers: dict[str, str] | None = None,
+        params: dict[str, Any] | None = None,
+        json: Any = None,
+        data: dict[str, Any] | None = None,
+        files: dict[str, Any] | None = None,
+        timeout: int = 60,
+    ) -> _UrllibResponse:
+        headers = dict(headers or {})
+        if params:
+            query = urllib.parse.urlencode(
+                {key: value for key, value in params.items() if value is not None}
+            )
+            url = f"{url}{'&' if '?' in url else '?'}{query}"
+        body: bytes | None = None
+        if json is not None:
+            body = _json.dumps(json, ensure_ascii=False).encode("utf-8")
+            headers.setdefault("Content-Type", "application/json; charset=utf-8")
+        elif files:
+            boundary = "----AgentDeskBoundary" + uuid.uuid4().hex
+            chunks: list[bytes] = []
+            for key, value in (data or {}).items():
+                chunks.append(
+                    (
+                        f"--{boundary}\r\n"
+                        f'Content-Disposition: form-data; name="{key}"\r\n\r\n'
+                        f"{value}\r\n"
+                    ).encode("utf-8")
+                )
+            for field, spec in files.items():
+                filename, content, content_type = spec
+                chunks.append(
+                    (
+                        f"--{boundary}\r\n"
+                        f'Content-Disposition: form-data; name="{field}"; filename="{filename}"\r\n'
+                        f"Content-Type: {content_type}\r\n\r\n"
+                    ).encode("utf-8")
+                )
+                chunks.append(content if isinstance(content, bytes) else bytes(content))
+                chunks.append(b"\r\n")
+            chunks.append(f"--{boundary}--\r\n".encode("utf-8"))
+            body = b"".join(chunks)
+            headers["Content-Type"] = f"multipart/form-data; boundary={boundary}"
+        request = urllib.request.Request(url, data=body, headers=headers, method=method)
+        try:
+            with urllib.request.urlopen(request, timeout=timeout) as response:
+                return _UrllibResponse(
+                    response.status,
+                    dict(response.headers.items()),
+                    response.read(),
+                )
+        except urllib.error.HTTPError as exc:
+            content = exc.read() if hasattr(exc, "read") else b""
+            return _UrllibResponse(
+                exc.code,
+                dict(exc.headers.items()) if exc.headers else {},
+                content,
+            )
+        except urllib.error.URLError as exc:
+            raise FeishuError(f"访问飞书接口失败：{exc.reason}") from exc
+
+    def post(self, url: str, *, json: Any = None, timeout: int = 30, **kwargs: Any) -> _UrllibResponse:
+        return self.request("POST", url, json=json, timeout=timeout, **kwargs)
+
+
 class FeishuClient:
     def __init__(
         self,
         app_id: str,
         app_secret: str,
         base_url: str = DEFAULT_BASE_URL,
-        session: requests.Session | None = None,
+        session: Any | None = None,
     ):
         self.app_id = app_id
         self.app_secret = app_secret
         self.base_url = base_url.rstrip("/")
-        self.session = session or requests.Session()
+        self.session = session or _UrllibSession()
         self._token: str | None = None
         self._token_expires_at = 0.0
 
     @classmethod
     def from_env(cls) -> "FeishuClient":
-        """Credentials of the calling Agent's own Feishu bot."""
+        """Credentials of the calling Agent's own Feishu bot.
 
-        app_id = os.environ.get("FEISHU_APP_ID", "").strip()
-        app_secret = os.environ.get("FEISHU_APP_SECRET", "").strip()
+        Falls back to the initialization bot env vars so the agent that ran
+        ``desk init`` can act as the initial master without duplicating credentials.
+        """
+
+        app_id = (
+            os.environ.get("FEISHU_APP_ID", "").strip()
+            or os.environ.get("AGENTDESK_INIT_APP_ID", "").strip()
+        )
+        app_secret = (
+            os.environ.get("FEISHU_APP_SECRET", "").strip()
+            or os.environ.get("AGENTDESK_INIT_APP_SECRET", "").strip()
+        )
         if not app_id or not app_secret:
             raise ValidationError(
-                "缺少当前 Agent 的飞书机器人凭证：请设置环境变量 FEISHU_APP_ID 和 FEISHU_APP_SECRET"
+                "缺少当前 Agent 的飞书机器人凭证：请设置 FEISHU_APP_ID/FEISHU_APP_SECRET，"
+                "或由初始化机器人复用 AGENTDESK_INIT_APP_ID/AGENTDESK_INIT_APP_SECRET"
             )
         return cls(app_id, app_secret)
 

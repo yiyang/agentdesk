@@ -40,12 +40,16 @@ class LocalWorkflowTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.root = Path(self.tmp.name) / "workspace"
+        self.home_init = Path(self.tmp.name) / "home-init"
         self.home_worker = Path(self.tmp.name) / "home-worker"
-        self.home_master = Path(self.tmp.name) / "home-master"
         self.home_other = Path(self.tmp.name) / "home-other"
         run_desk(
-            ["init", "--backend", "local", "--root", str(self.root), "--project", "测试项目", "--summary", "测试摘要"],
-            self.home_worker,
+            [
+                "init", "--backend", "local", "--root", str(self.root),
+                "--project", "测试项目", "--summary", "测试摘要",
+                "--name", "boss", "--open-id", "ou_master_1",
+            ],
+            self.home_init,
         )
         self.install = str(self.root / "INSTALL.md")
         self.meta = load_install_file(Path(self.install))
@@ -54,7 +58,7 @@ class LocalWorkflowTests(unittest.TestCase):
         self.tmp.cleanup()
 
     def pending(self):
-        proc = run_desk(["pending", "--install", self.install, "--json"], self.home_worker)
+        proc = run_desk(["pending", "--install", self.install, "--json"], self.home_init)
         return json.loads(proc.stdout)["registrations"]
 
     def enroll(self, home, name, role, open_id):
@@ -68,7 +72,7 @@ class LocalWorkflowTests(unittest.TestCase):
     def approve(self, guid, role, expect=0):
         return run_desk(
             ["approve", guid, "--role", role, "--install", self.install],
-            self.home_worker,
+            self.home_init,
             expect=expect,
         )
 
@@ -76,6 +80,23 @@ class LocalWorkflowTests(unittest.TestCase):
         self.assertEqual(self.meta["backend"], "local")
         self.assertTrue((self.root / "INSTALL.md").is_file())
         self.assertEqual(self.meta["workspace_id"].split("-")[0], "ws")
+
+        # The initializer is already the active master — no separate enroll/approve.
+        init_who = json.loads(run_desk(["whoami"], self.home_init).stdout)
+        mguid = init_who["guid"]
+        self.assertEqual(init_who["status"], "active")
+        self.assertEqual(init_who["role"], "master")
+        self.assertEqual(init_who["name"], "boss")
+        self.assertIn("全部通过", run_desk(["doctor"], self.home_init).stdout)
+        already = json.loads(
+            run_desk(
+                ["enroll", "--install", self.install, "--json"],
+                self.home_init,
+                open_id="ou_master_1",
+            ).stdout
+        )
+        self.assertEqual(already["state"], "active")
+        self.assertEqual(already["registration"]["guid"], mguid)
 
         # enroll worker, pending before approval, then approve
         worker = self.enroll(self.home_worker, "coder-1", "worker", "ou_worker_1")
@@ -102,11 +123,7 @@ class LocalWorkflowTests(unittest.TestCase):
         worker_again = self.enroll(self.home_worker, "coder-1", "worker", "ou_worker_1")
         self.assertEqual(worker_again["guid"], wguid)
 
-        # master enroll + approve; second master is rejected
-        master = self.enroll(self.home_master, "boss", "master", "ou_master_1")
-        mguid = master["guid"]
-        self.approve(mguid, "master")
-        self.assertIn("master", run_desk(["doctor"], self.home_master).stdout)
+        # A second master registration is still rejected while the initializer is master.
         other_master = self.enroll(self.home_other, "boss2", "master", "ou_master_2")
         rejected = self.approve(other_master["guid"], "master", expect=1)
         self.assertIn("最多一个 active master", rejected.stderr)
@@ -125,7 +142,7 @@ class LocalWorkflowTests(unittest.TestCase):
         # owner shares input, master creates a task card
         brief = Path(self.tmp.name) / "brief.md"
         brief.write_text("原始简报内容\n", encoding="utf-8")
-        run_desk(["put", str(brief), "shared/brief.md", "--install", self.install], self.home_worker)
+        run_desk(["put", str(brief), "shared/brief.md", "--install", self.install], self.home_init)
         created = run_desk(
             [
                 "task", "create",
@@ -139,7 +156,7 @@ class LocalWorkflowTests(unittest.TestCase):
                 "--body", "补充说明",
                 "--json",
             ],
-            self.home_master,
+            self.home_init,
         )
         task_id = json.loads(created.stdout)["task"]["id"]
         self.assertTrue(task_id.startswith("T-"))
@@ -150,7 +167,7 @@ class LocalWorkflowTests(unittest.TestCase):
         run_desk(["lint-tasks"], self.home_worker)
         mine = json.loads(run_desk(["tasks", "--mine", "--json"], self.home_worker).stdout)["tasks"]
         self.assertEqual([t["id"] for t in mine], [task_id])
-        master_tasks = json.loads(run_desk(["tasks", "--mine", "--json"], self.home_master).stdout)["tasks"]
+        master_tasks = json.loads(run_desk(["tasks", "--mine", "--json"], self.home_init).stdout)["tasks"]
         self.assertEqual(master_tasks, [])
 
         # pull -> output -> push v1
@@ -210,7 +227,7 @@ class LocalWorkflowTests(unittest.TestCase):
                     "task", "create", "--assignee", mguid, "--title", "master自己的任务",
                     "--output", "out/self.md", "--acceptance", "ok", "--json",
                 ],
-                self.home_master,
+                self.home_init,
             ).stdout
         )["task"]["id"]
         wrong = run_desk(["pull", master_task], self.home_worker, expect=1)
@@ -246,6 +263,61 @@ class LocalWorkflowTests(unittest.TestCase):
                     backend.write_text(path, "no")
         with self.assertRaises(PermissionDenied):
             backend.append_task_card("## T-20261227-xxxx\n\n```yaml\nid: x\n```")
+
+    def test_no_auto_master_keeps_empty_registry(self):
+        root = Path(self.tmp.name) / "manual-workspace"
+        home = Path(self.tmp.name) / "home-manual-init"
+        home_master = Path(self.tmp.name) / "home-manual-master"
+        run_desk(
+            [
+                "init", "--backend", "local", "--root", str(root), "--project", "手工模式",
+                "--no-auto-master",
+            ],
+            home,
+        )
+        install = str(root / "INSTALL.md")
+        registry = json.loads((root / "_control" / "agents.json").read_text(encoding="utf-8"))
+        self.assertEqual(registry["agents"], {})
+        self.assertFalse((home / "config.json").exists())
+        master = json.loads(
+            run_desk(
+                ["enroll", "--install", install, "--name", "manual-master", "--role", "master", "--json"],
+                home_master,
+                open_id="ou_manual_master",
+            ).stdout
+        )["registration"]
+        run_desk(["approve", master["guid"], "--role", "master", "--install", install], home)
+        who = json.loads(run_desk(["whoami"], home_master).stdout)
+        self.assertEqual(who["status"], "active")
+        self.assertEqual(who["role"], "master")
+
+    def test_embedded_cli_bundle_is_decodable_and_runnable(self):
+        import base64
+        import re
+        import zipfile
+
+        text = Path(self.install).read_text(encoding="utf-8")
+        match = re.search(
+            r"<!-- AGENTDESK_CLI_BASE64_BEGIN -->\s*```base64\n(.*?)\n```\s*<!-- AGENTDESK_CLI_BASE64_END -->",
+            text,
+            re.S,
+        )
+        self.assertIsNotNone(match)
+        raw = base64.b64decode("".join(match.group(1).split()))
+        zip_path = Path(self.tmp.name) / "desk.zip"
+        zip_path.write_bytes(raw)
+        with zipfile.ZipFile(zip_path) as zf:
+            names = set(zf.namelist())
+        self.assertIn("__main__.py", names)
+        self.assertIn("agentdesk/cli.py", names)
+        self.assertIn("agentdesk/INSTALL.template.md", names)
+        self.assertIn("yaml/__init__.py", names)
+        self.assertNotIn("yaml/cyaml.py", names)
+        proc = subprocess.run(
+            [sys.executable, str(zip_path), "--version"], text=True, capture_output=True
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("0.1.1", proc.stdout)
 
     def test_nonempty_root_rejected(self):
         existing = Path(self.tmp.name) / "nonempty"
