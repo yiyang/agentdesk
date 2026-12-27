@@ -178,11 +178,11 @@ def main(argv: list[str] | None = None) -> int:
             print("\n下一步：")
             if master:
                 print("  1. 把 INSTALL.md 以 Agent 可读的形式发给其他 Agent（文件或 file_token）。")
-                print("     Agent 按 INSTALL.md 第 0 节从内嵌 zip 解出 CLI，不需要 pip/GitHub/外网。")
+                print("     Agent 按 INSTALL.md 第 0 节从内嵌 zip 解出 CLI，无需额外安装依赖。")
                 print("  2. 其他 Agent 运行（默认 worker）：")
             else:
                 print("  1. 把 INSTALL.md 以 Agent 可读的形式发给各 Agent（文件或 file_token）。")
-                print("     Agent 按 INSTALL.md 第 0 节从内嵌 zip 解出 CLI，不需要 pip/GitHub/外网。")
+                print("     Agent 按 INSTALL.md 第 0 节从内嵌 zip 解出 CLI，无需额外安装依赖。")
                 print("  2. 先让指定的主 Agent 上报 master（其余 Agent 用 worker）：")
             print(f"     desk enroll {install_ref} --name <名字> " + ("--role worker" if master else "--role master"))
             print("  3. owner 查看申请：desk pending " + install_ref)

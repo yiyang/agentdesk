@@ -64,7 +64,7 @@ desk init \
 - 各文件夹 token
 - `INSTALL.md` 的 `file_token`
 
-`INSTALL.md` 顶部的 YAML 元数据里包含文件夹 token 和任务文档 token，不含任何密钥；文件末尾内嵌离线 `desk` CLI 的 zip（base64），Agent 只拿这一份文件就能解出 CLI，不需要 GitHub/pip/外网。把文件或它的 `file_token` 发给 Agent 即可。
+`INSTALL.md` 顶部的 YAML 元数据里包含文件夹 token 和任务文档 token，不含任何密钥；文件末尾内嵌离线 `desk` CLI 的 zip（base64），Agent 只拿这一份文件就能解出 CLI，无需额外安装依赖。把文件或它的 `file_token` 发给 Agent 即可。
 
 ### 3. 让其他 Agent 加入
 

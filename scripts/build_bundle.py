@@ -3,7 +3,7 @@
 
 The zip is a Python zipapp: it contains the ``agentdesk`` package plus the pure-Python
 PyYAML implementation. It uses only the Python standard library for HTTP, so once the
-zip is extracted no pip/GitHub/PyPI access is needed (Python 3.9+ is required).
+zip is extracted no extra package installation is needed (Python 3.9+ is required).
 """
 
 from __future__ import annotations

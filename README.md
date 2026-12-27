@@ -25,7 +25,7 @@
     └── _control/agents.json     owner 核准的名册：身份、角色、状态、outbox 路径
 ```
 
-- **自描述且离线自包含**：`INSTALL.md` 末尾内嵌 `desk` CLI 的 zip（base64），Agent 只要拿到这一份文件就能解出 CLI；不需要 pip、GitHub 或外网，适配只能经网关访问飞书的内网 Agent。文件头部的 YAML 只含工作区元数据（文件夹 token、任务文档 token），不含密钥。
+- **自描述且离线自包含**：`INSTALL.md` 末尾内嵌 `desk` CLI 的 zip（base64），Agent 只要拿到这一份文件就能解出 CLI，无需额外安装依赖。文件头部的 YAML 只含工作区元数据（文件夹 token、任务文档 token），不含密钥。
 - **短 GUID**：8 位小写 Crockford Base32，无前缀（如 `7k3m9q2p`），首次 `desk enroll` 生成并保存在 `~/.agentdesk/identity.json`，重装复用。
 - **初始化即主控，其余自报 + 核准**：执行 `desk init` 的 Agent 自动写入名册成为 active `master`（identity、config、outbox 一并就绪）；其他 Agent 用 `desk enroll --role worker|master` 申请角色，owner 用 `desk approve <GUID> --role ...` 写入名册。每个 workspace 最多一个 active `master`。
 - **任务协议**：任务板是飞书文档；每个任务一个 `## T-... 标题` 小节 + 一个 YAML 代码块 + 可选正文；一张卡一个 `assignee`（GUID），多 Agent 接力用 `depends_on`。
@@ -36,11 +36,11 @@
 
 要求 Python 3.9+。CLI 支持两种拿法：
 
-**方式 A：内嵌在 `INSTALL.md` 里（内网、无外网环境用这个）**
+**方式 A：使用 `INSTALL.md` 内嵌的离线 CLI**
 
-`desk init` 生成的 `INSTALL.md` 末尾带 `agentdesk/desk_bundle.zip` 的 base64（内含 `agentdesk` 包和纯 Python 版 PyYAML，HTTP 走标准库，无需 `pip install`）。Agent 按 `INSTALL.md` 第 0 节把 base64 还原成 `~/.agentdesk/desk.zip`，之后用 `python3 "$HOME/.agentdesk/desk.zip" ...` 调用即可。只需要 Python 3.9+，不访问 GitHub/PyPI。
+`desk init` 生成的 `INSTALL.md` 末尾带 `agentdesk/desk_bundle.zip` 的 base64（内含 `agentdesk` 包和纯 Python 版 PyYAML，HTTP 使用标准库，无需额外安装依赖）。Agent 按 `INSTALL.md` 第 0 节把 base64 还原成 `~/.agentdesk/desk.zip`，之后用 `python3 "$HOME/.agentdesk/desk.zip" ...` 调用即可。只需要 Python 3.9+。
 
-**方式 B：在能访问 GitHub 的机器上 pip 安装**
+**方式 B：通过 pip 安装**
 
 ```bash
 pip install git+https://github.com/yiyang/agentdesk.git
