@@ -1,0 +1,34 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "agentdesk"
+version = "0.1.0"
+description = "Self-describing shared workspace for multi-agent collaboration on Feishu"
+readme = "README.md"
+requires-python = ">=3.9"
+license = { text = "MIT" }
+authors = [{ name = "yiyang" }]
+keywords = ["agent", "multi-agent", "feishu", "lark", "workspace"]
+classifiers = [
+  "Programming Language :: Python :: 3",
+  "License :: OSI Approved :: MIT License",
+  "Operating System :: OS Independent",
+]
+dependencies = [
+  "requests>=2.31",
+  "PyYAML>=6.0",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=7"]
+
+[project.scripts]
+desk = "agentdesk.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["agentdesk*"]
+
+[tool.setuptools.package-data]
+agentdesk = ["INSTALL.template.md"]
